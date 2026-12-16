@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SRAM Lieferschein Texte V3
 // @namespace    https://sram.com
-// @version      5.6.0
+// @version      5.6.1
 // @description  Text-Assistent für das SRAM B2B Service-Portal
 // @author       SRAM STS
 // @match        https://sramllcprodcf.cpp.cfapps.us10.hana.ondemand.com/*
@@ -32,7 +32,7 @@ const INFO_DE = {"Allgemein": [{"id": "Info_R229", "heading": "Versandkostenübe
 // ── Update-Check ────────────────────────────────────────────────
 // Läuft über die normale (eingeloggte) Browser-Session statt über
 // Tampermonkeys unzuverlässigen anonymen Hintergrund-Check.
-const SCRIPT_VERSION = '5.6.0';
+const SCRIPT_VERSION = '5.6.1';
 const UPDATE_CHECK_URL = 'https://raw.githubusercontent.com/cteuschler/sram-lieferschein-texte/main/SRAM_Lieferschein_Texte.user.js';
 
 // Sofortiger Startup-Log – sollte SOFORT beim Laden der Seite erscheinen,
@@ -49,6 +49,27 @@ let MODE = 'texte';
 const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8];
 const BREITE_SCHMAL = 440, BREITE_BREIT = 920;
 const KEY_ZOOM = 'sramTexteZoom', KEY_LAYOUT = 'sramTexteLayout';
+// "Auswahl merken": Kategorie- und Typ-Auswahl (NICHT das Suchfeld) bleibt nach dem
+// Schliessen des Panels erhalten. Einmal eingeschaltet, bleibt es Standard (localStorage).
+const KEY_MERKEN = 'sramTexteMerken', KEY_SELCAT = 'sramTexteSelCat', KEY_SELTYP = 'sramTexteSelTyp';
+function merkenAn() { try { return localStorage.getItem(KEY_MERKEN) === '1'; } catch (e) { return false; } }
+function speichereAuswahl() {
+  if (!merkenAn() || MODE !== 'texte' || LANG !== 'de') return;
+  try { localStorage.setItem(KEY_SELCAT, state.cat); localStorage.setItem(KEY_SELTYP, state.type); } catch (e) {}
+}
+function ladeAuswahl() {
+  if (!merkenAn() || MODE !== 'texte' || LANG !== 'de') return;
+  try {
+    const c = localStorage.getItem(KEY_SELCAT) || 'all', ty = localStorage.getItem(KEY_SELTYP) || 'all';
+    const D = getDATA();
+    if (c !== 'all' && !D[c]) return;
+    if (ty !== 'all') {
+      const liste = c === 'all' ? Object.keys(D).flatMap(k => D[k]) : D[c];
+      if (!liste.some(x => x.type === ty)) { state.cat = c; state.type = 'all'; return; }
+    }
+    state.cat = c; state.type = ty;
+  } catch (e) {}
+}
 function leseAnsicht() {
   let z = 1, w = false;
   try {
@@ -96,6 +117,7 @@ function baueAnsichtsleiste() {
     '<button id="sram-z-minus" title="Schrift kleiner" style="' + btn + 'font-size:10px;">A−</button>' +
     '<button id="sram-z-val" title="Zurück auf 100 %" style="' + btn + 'min-width:46px;">100%</button>' +
     '<button id="sram-z-plus" title="Schrift größer" style="' + btn + 'font-size:13px;font-weight:700;">A+</button>' +
+    '<button id="sram-merk" style="' + btn + 'margin-left:6px;padding:2px 6px;">📌</button>' +
     '<span style="flex:1;"></span><span>Ansicht</span>' +
     '<button id="sram-lay-schmal" title="Schmales Panel" style="' + btn + '">Schmal</button>' +
     '<button id="sram-lay-breit" title="Breites Panel: Filter links, Texte rechts" style="' + btn + '">Breit</button>';
@@ -128,6 +150,21 @@ function baueAnsichtsleiste() {
   klick('sram-z-val', () => { VIEW.zoom = 1; speichereAnsicht(); wendeAnsichtAn(); });
   klick('sram-lay-schmal', () => { VIEW.wide = false; speichereAnsicht(); wendeAnsichtAn(); });
   klick('sram-lay-breit', () => { VIEW.wide = true; speichereAnsicht(); wendeAnsichtAn(); });
+  const merkBtn = document.getElementById('sram-merk');
+  const merkStil = () => {
+    if (!merkBtn) return;
+    const an = merkenAn();
+    merkBtn.style.background = an ? '#E31836' : '#FFFFFF';
+    merkBtn.style.borderColor = an ? '#E31836' : '#D0D0D0';
+    merkBtn.style.filter = an ? 'grayscale(1) brightness(3)' : 'none';
+    merkBtn.title = an ? 'Auswahl wird gemerkt (Kategorie und Typ bleiben nach dem Schließen). Klicken zum Ausschalten.'
+                       : 'Auswahl merken: Kategorie und Typ bleiben nach dem Schließen erhalten (Suchfeld nicht).';
+  };
+  merkStil();
+  klick('sram-merk', () => {
+    try { localStorage.setItem(KEY_MERKEN, merkenAn() ? '0' : '1'); } catch (e) {}
+    speichereAuswahl(); merkStil();
+  });
   if (!_resizeAngehaengt) { _resizeAngehaengt = true; window.addEventListener('resize', wendeAnsichtAn); }
   wendeAnsichtAn();
 }
@@ -1261,8 +1298,7 @@ function checkForUpdate(onResult) {
 // nicht unterschiedlich verhalten.
 function closePanel() {
   state.q = '';
-  state.cat = 'all';
-  state.type = 'all';
+  if (!merkenAn()) { state.cat = 'all'; state.type = 'all'; }
   state.open = null;
   hideTooltip();
   if (panel) { panel.remove(); panel = null; }
@@ -1295,6 +1331,7 @@ function setActiveFieldButton(lbl) {
 }
 
 function buildPanel() {
+  ladeAuswahl();
   if (panel) panel.remove();
   panel = document.createElement('div');
   panel.id = 'sram-panel';
@@ -1538,16 +1575,16 @@ function pill(label, active, cb, small, color, tint) {
 function renderCats() {
   const c = document.getElementById('sram-cats'); if (!c) return;
   c.innerHTML = '';
-  c.appendChild(pill(t('all'), state.cat==='all', ()=>{ state.cat='all'; state.type='all'; render(); }));
-  getCATS().forEach(cat => c.appendChild(pill(cat, state.cat===cat, ()=>{ state.cat=cat; state.type='all'; render(); }, true, catColor(cat))));
+  c.appendChild(pill(t('all'), state.cat==='all', ()=>{ state.cat='all'; state.type='all'; speichereAuswahl(); render(); }));
+  getCATS().forEach(cat => c.appendChild(pill(cat, state.cat===cat, ()=>{ state.cat=cat; state.type='all'; speichereAuswahl(); render(); }, true, catColor(cat))));
 }
 
 function renderTypes() {
   const c = document.getElementById('sram-types'); if (!c) return;
   c.innerHTML = '';
   const types = getTypes(); if (!types.length) return;
-  c.appendChild(pill(t('allTypes'), state.type==='all', ()=>{ state.type='all'; render(); }, true));
-  types.forEach(tp => { const st = typeStyle(tp); c.appendChild(pill(tp, state.type===tp, ()=>{ state.type=tp; render(); }, true, st ? st.fg : null, st ? st.bg : null)); });
+  c.appendChild(pill(t('allTypes'), state.type==='all', ()=>{ state.type='all'; speichereAuswahl(); render(); }, true));
+  types.forEach(tp => { const st = typeStyle(tp); c.appendChild(pill(tp, state.type===tp, ()=>{ state.type=tp; speichereAuswahl(); render(); }, true, st ? st.fg : null, st ? st.bg : null)); });
 }
 
 // ── Tooltip für abgeschnittene Überschriften ──────
@@ -1634,8 +1671,7 @@ function renderResults() {
       const textOnly = stripInternal(rawText);
 
       const pre = document.createElement('div');
-      pre.className = 'sram-preview-text';
-      pre.className = 'sram-pre';
+      pre.className = 'sram-preview-text sram-pre';
       pre.style.cssText = 'margin:9px 0;font-size:11.5px;line-height:1.65;color:#454545;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto;background:#F7F7F7;padding:10px;border:1px solid #E5E5E5;border-radius:3px;user-select:text;cursor:text;';
       if (hasInternal(rawText)) {
         // Rot = nur fuer den Bearbeiter. Wird nicht eingefuegt.
