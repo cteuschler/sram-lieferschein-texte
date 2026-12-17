@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SRAM Service Texts ITA
 // @namespace    https://sram.com
-// @version      5.3.0
+// @version      5.4.0
 // @description  Assistente testi per il portale di assistenza SRAM B2B – Italia
 // @author       SRAM STS Italia
 // @match        https://sramllcprodcf.cpp.cfapps.us10.hana.ondemand.com/*
@@ -21,7 +21,7 @@ const CATS = Object.keys(DATA);
 // ── Update check ──────────────────────────────────────────
 // Runs over the normal (logged-in) browser session instead of
 // Tampermonkey's unreliable anonymous background check.
-const SCRIPT_VERSION = '5.3.0';
+const SCRIPT_VERSION = '5.4.0';
 const UPDATE_CHECK_URL = 'https://raw.githubusercontent.com/cteuschler/sram-lieferschein-texte/main/SRAM_STS_Italy.user.js';
 
 function compareVersions(a, b) {
@@ -71,6 +71,133 @@ function checkForUpdate(onResult) {
 }
 
 let state = { cat: 'all', type: 'all', q: '', open: null };
+
+// ===== ANSICHT: Schriftgroesse und Layout =====
+// Gilt nur fuer dieses Panel, nicht fuer das Portal. Wird einmal gewaehlt und
+// bleibt danach Standard (localStorage, gilt fuer alle Tabs).
+const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8];
+const BREITE_SCHMAL = 440, BREITE_BREIT = 920;
+const KEY_ZOOM = 'sramTexteZoom', KEY_LAYOUT = 'sramTexteLayout';
+// "Auswahl merken": Kategorie- und Typ-Auswahl (NICHT das Suchfeld) bleibt nach dem
+// Schliessen des Panels erhalten. Einmal eingeschaltet, bleibt es Standard (localStorage).
+const KEY_MERKEN = 'sramTexteMerken', KEY_SELCAT = 'sramTexteSelCat', KEY_SELTYP = 'sramTexteSelTyp';
+function merkenAn() { try { return localStorage.getItem(KEY_MERKEN) === '1'; } catch (e) { return false; } }
+function speichereAuswahl() {
+  if (!merkenAn()) return;
+  try { localStorage.setItem(KEY_SELCAT, state.cat); localStorage.setItem(KEY_SELTYP, state.type); } catch (e) {}
+}
+function ladeAuswahl() {
+  if (!merkenAn()) return;
+  try {
+    const c = localStorage.getItem(KEY_SELCAT) || 'all', ty = localStorage.getItem(KEY_SELTYP) || 'all';
+    const D = DATA;
+    if (c !== 'all' && !D[c]) return;
+    if (ty !== 'all') {
+      const liste = c === 'all' ? Object.keys(D).flatMap(k => D[k]) : D[c];
+      if (!liste.some(x => x.type === ty)) { state.cat = c; state.type = 'all'; return; }
+    }
+    state.cat = c; state.type = ty;
+  } catch (e) {}
+}
+function leseAnsicht() {
+  let z = 1, w = false;
+  try {
+    const zz = parseFloat(localStorage.getItem(KEY_ZOOM));
+    if (zz >= 0.7 && zz <= 2) z = zz;
+    w = localStorage.getItem(KEY_LAYOUT) === 'breit';
+  } catch (e) {}
+  return { zoom: z, wide: w };
+}
+let VIEW = leseAnsicht();
+function speichereAnsicht() {
+  try { localStorage.setItem(KEY_ZOOM, String(VIEW.zoom)); localStorage.setItem(KEY_LAYOUT, VIEW.wide ? 'breit' : 'schmal'); } catch (e) {}
+}
+function zoomSchritt(richtung) {
+  let i = ZOOM_STEPS.findIndex(v => Math.abs(v - VIEW.zoom) < 0.001);
+  if (i < 0) i = ZOOM_STEPS.reduce((b, v, k) => Math.abs(v - VIEW.zoom) < Math.abs(ZOOM_STEPS[b] - VIEW.zoom) ? k : b, 0);
+  i = Math.max(0, Math.min(ZOOM_STEPS.length - 1, i + richtung));
+  VIEW.zoom = ZOOM_STEPS[i];
+  speichereAnsicht(); wendeAnsichtAn();
+}
+function wendeAnsichtAn() {
+  if (!panel) return;
+  const base = VIEW.wide ? BREITE_BREIT : BREITE_SCHMAL;
+  panel.style.width = Math.max(300, Math.min(Math.round(base * VIEW.zoom), window.innerWidth - 6)) + 'px';
+  panel.classList.toggle('sram-wide', VIEW.wide);
+  const wrap = document.getElementById('sram-zoomwrap');
+  if (wrap) wrap.style.zoom = String(VIEW.zoom);
+  const zv = document.getElementById('sram-z-val'); if (zv) zv.textContent = Math.round(VIEW.zoom * 100) + '%';
+  [['sram-lay-schmal', !VIEW.wide], ['sram-lay-breit', VIEW.wide]].forEach(([id, on]) => {
+    const b = document.getElementById(id); if (!b) return;
+    b.style.background = on ? '#E31836' : '#FFFFFF'; b.style.color = on ? '#FFFFFF' : '#454545';
+    b.style.borderColor = on ? '#E31836' : '#D0D0D0'; b.style.fontWeight = on ? '700' : '400';
+  });
+}
+let _resizeAngehaengt = false;
+function baueAnsichtsleiste() {
+  if (!panel || panel.querySelector('#sram-zoomwrap')) return;
+  const header = panel.firstElementChild;
+  const btn = 'padding:2px 8px;border-radius:3px;border:1px solid #D0D0D0;background:#FFFFFF;color:#454545;font-size:11px;cursor:pointer;font-family:Arial,Helvetica,sans-serif;line-height:1.3;';
+  const tools = document.createElement('div');
+  tools.id = 'sram-tools';
+  tools.style.cssText = 'display:flex;align-items:center;gap:5px;padding:5px 14px;background:#F2F2F2;border-bottom:1px solid #E5E5E5;flex-shrink:0;font-size:10.5px;color:#666;font-family:Arial,Helvetica,sans-serif;';
+  tools.innerHTML =
+    '<span>Testo</span>' +
+    '<button id="sram-z-minus" title="Testo più piccolo" style="' + btn + 'font-size:10px;">A−</button>' +
+    '<button id="sram-z-val" title="Torna al 100%" style="' + btn + 'min-width:46px;">100%</button>' +
+    '<button id="sram-z-plus" title="Testo più grande" style="' + btn + 'font-size:13px;font-weight:700;">A+</button>' +
+    '<button id="sram-merk" style="' + btn + 'margin-left:6px;padding:2px 6px;">📌</button>' +
+    '<span style="flex:1;"></span><span>Vista</span>' +
+    '<button id="sram-lay-schmal" title="Pannello stretto" style="' + btn + '">Stretta</button>' +
+    '<button id="sram-lay-breit" title="Pannello largo: filtri a sinistra, testi a destra" style="' + btn + '">Larga</button>';
+  header.after(tools);
+  const wrap = document.createElement('div');
+  wrap.id = 'sram-zoomwrap';
+  wrap.style.cssText = 'width:100%;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;';
+  while (panel.firstChild) wrap.appendChild(panel.firstChild);
+  panel.appendChild(wrap);
+  const cats = wrap.querySelector('#sram-cats'), types = wrap.querySelector('#sram-types'), res = wrap.querySelector('#sram-results');
+  const main = document.createElement('div');
+  main.id = 'sram-main'; main.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;';
+  const side = document.createElement('div');
+  side.id = 'sram-side'; side.style.cssText = 'display:contents;';
+  res.parentNode.insertBefore(main, res);
+  side.appendChild(cats); side.appendChild(types);
+  main.appendChild(side); main.appendChild(res);
+  const st = document.createElement('style');
+  st.textContent =
+    '#sram-panel.sram-wide #sram-main{flex-direction:row !important;}' +
+    '#sram-panel.sram-wide #sram-side{display:flex !important;flex-direction:column;width:260px;flex-shrink:0;overflow-y:auto;border-right:1px solid #E5E5E5;background:#FFFFFF;}' +
+    '#sram-panel.sram-wide #sram-cats,#sram-panel.sram-wide #sram-types{flex-direction:column !important;flex-wrap:nowrap !important;}' +
+    '#sram-panel.sram-wide #sram-cats button,#sram-panel.sram-wide #sram-types button{text-align:left;white-space:normal !important;}' +
+    '#sram-panel.sram-wide #sram-results{padding:14px 18px !important;}' +
+    '#sram-panel.sram-wide .sram-pre{max-height:62vh !important;}';
+  wrap.appendChild(st);
+  const klick = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener('click', fn); };
+  klick('sram-z-minus', () => zoomSchritt(-1));
+  klick('sram-z-plus', () => zoomSchritt(1));
+  klick('sram-z-val', () => { VIEW.zoom = 1; speichereAnsicht(); wendeAnsichtAn(); });
+  klick('sram-lay-schmal', () => { VIEW.wide = false; speichereAnsicht(); wendeAnsichtAn(); });
+  klick('sram-lay-breit', () => { VIEW.wide = true; speichereAnsicht(); wendeAnsichtAn(); });
+  const merkBtn = document.getElementById('sram-merk');
+  const merkStil = () => {
+    if (!merkBtn) return;
+    const an = merkenAn();
+    merkBtn.style.background = an ? '#E31836' : '#FFFFFF';
+    merkBtn.style.borderColor = an ? '#E31836' : '#D0D0D0';
+    merkBtn.style.filter = an ? 'grayscale(1) brightness(3)' : 'none';
+    merkBtn.title = an ? 'Selezione memorizzata (categoria e tipo restano dopo la chiusura). Clic per disattivare.'
+                       : 'Memorizza la selezione: categoria e tipo restano dopo la chiusura (non il campo di ricerca).';
+  };
+  merkStil();
+  klick('sram-merk', () => {
+    try { localStorage.setItem(KEY_MERKEN, merkenAn() ? '0' : '1'); } catch (e) {}
+    speichereAuswahl(); merkStil();
+  });
+  if (!_resizeAngehaengt) { _resizeAngehaengt = true; window.addEventListener('resize', wendeAnsichtAn); }
+  wendeAnsichtAn();
+}
+
 
 // ── Cross-frame shared state ───────────────────────
 // With @all-frames true, Tampermonkey injects this script into the top page
@@ -853,8 +980,7 @@ let panel = null;
 // the list was filtered without any visible reason.
 function closePanel() {
   state.q = '';
-  state.cat = 'all';
-  state.type = 'all';
+  if (!merkenAn()) { state.cat = 'all'; state.type = 'all'; }
   state.open = null;
   hideTooltip();
   if (panel) { panel.remove(); panel = null; }
@@ -887,6 +1013,7 @@ function setActiveFieldButton(lbl) {
 }
 
 function buildPanel() {
+  ladeAuswahl();
   if (panel) panel.remove();
   panel = document.createElement('div');
   panel.id = 'sram-panel';
@@ -947,6 +1074,7 @@ function buildPanel() {
   `;
 
   document.body.appendChild(panel);
+  baueAnsichtsleiste();
   // End above the footer bar so the buttons stay visible
   try { panel.style.bottom = (footerGap() + 10) + 'px'; } catch (e) {}
 
@@ -1099,16 +1227,16 @@ function pill(label, active, cb, small) {
 function renderCats() {
   const c = document.getElementById('sram-cats'); if (!c) return;
   c.innerHTML = '';
-  c.appendChild(pill('Tutte', state.cat==='all', ()=>{ state.cat='all'; state.type='all'; render(); }));
-  CATS.forEach(cat => c.appendChild(pill(cat, state.cat===cat, ()=>{ state.cat=cat; state.type='all'; render(); }, true)));
+  c.appendChild(pill('Tutte', state.cat==='all', ()=>{ state.cat='all'; state.type='all'; speichereAuswahl(); render(); }));
+  CATS.forEach(cat => c.appendChild(pill(cat, state.cat===cat, ()=>{ state.cat=cat; state.type='all'; speichereAuswahl(); render(); }, true)));
 }
 
 function renderTypes() {
   const c = document.getElementById('sram-types'); if (!c) return;
   c.innerHTML = '';
   const types = getTypes(); if (!types.length) return;
-  c.appendChild(pill('Tutti i tipi', state.type==='all', ()=>{ state.type='all'; render(); }, true));
-  types.forEach(t => c.appendChild(pill(t, state.type===t, ()=>{ state.type=t; render(); }, true)));
+  c.appendChild(pill('Tutti i tipi', state.type==='all', ()=>{ state.type='all'; speichereAuswahl(); render(); }, true));
+  types.forEach(t => c.appendChild(pill(t, state.type===t, ()=>{ state.type=t; speichereAuswahl(); render(); }, true)));
 }
 
 // ── Tooltip for truncated headings ──────
@@ -1181,7 +1309,7 @@ function renderResults() {
       const textOnly = (item.body && item.body.trim()) ? item.body : item.full;
 
       const pre = document.createElement('div');
-      pre.className = 'sram-preview-text';
+      pre.className = 'sram-preview-text sram-pre';
       pre.style.cssText = 'margin:9px 0;font-size:11.5px;line-height:1.65;color:#454545;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto;background:#F7F7F7;padding:10px;border:1px solid #E5E5E5;border-radius:3px;user-select:text;cursor:text;';
       pre.textContenuto = textOnly;
 
